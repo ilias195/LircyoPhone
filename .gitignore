@@ -1,0 +1,16 @@
+node_modules/
+.wrangler/
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+!.env.example
+.DS_Store
+*.log
+*.m4a
+*.mp3
+*.wav
+*.aiff
+*.flac
+*.aac
+*.lyricophone.json
