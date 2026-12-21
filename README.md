@@ -22,6 +22,8 @@ De repository is voorzien van `package.json`, `wrangler.jsonc`, een Worker (`src
 4. Open je toegekende `workers.dev`-URL. De lokale modus werkt zonder cloud-configuratie, inclusief transcriptie, Engelse basiscontrole, secties, maat en akkoorden. Bij het eerste gebruik worden het model en de runtime van de model-host/CDN gedownload.
 5. Eventueel koppel je een eigen domein; Cloudflare Access kun je dan instellen zoals voor je muziekwebsite.
 
+De bestaande Worker heet `lircyophone` (de appnaam op het scherm blijft LyricoPhone). De naam in `wrangler.jsonc` moet overeenkomen met die Worker. Controleer bij Settings → Builds dat de GitHub-koppeling actief is, met productiebranch `main` en automatische builds ingeschakeld. De productie-secrets worden in Cloudflare ingesteld, niet in Git; `keep_vars` behoudt dashboardvariabelen.
+
 ### Optioneel: nauwkeurigere Cloud AI (Whisper Large v3 Turbo + tekstcoach)
 
 De AI-binding `AI` is al gedeclareerd. De API is **standaard gesloten**; die wordt uitsluitend bruikbaar bij een geldige, cryptografisch geverifieerde Cloudflare Access-sessie. Dit voorkomt dat een publiek gehoste app zomaar jouw AI-verbruik laat oplopen.
