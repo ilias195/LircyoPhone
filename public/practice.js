@@ -52,11 +52,54 @@ export function rehearsalPlan(rows,{meter=4,barsPerLine=0,availableBeats=Infinit
 }
 export function rehearsalPosition(plan,beat){
  const entries=plan.entries;
- if(beat<0)return {index:-1,progress:0,word:-1};
- const index=entries.findIndex(e=>beat>=e.start&&beat<e.end);
+ const index=entries.findIndex(e=>e.cue!==false&&beat>=e.start&&beat<e.end);
  if(index<0)return {index:beat>=plan.end?entries.length:-1,progress:0,word:-1};
  const e=entries[index],progress=clamp((beat-e.start)/(e.end-e.start),0,.999999);
  return {index,progress,word:Math.min(wordsOf(e.row.text).length-1,Math.floor(progress*wordsOf(e.row.text).length))};
 }
 export function playbackRate(target,base){return clamp(Number(target)/base||1,.5,2);}
 export function practiceClock(anchorMedia,anchorWall,wall,rate){return anchorMedia+Math.max(0,wall-anchorWall)/1000*rate;}
+
+// A cue plan for a recording with the SAME media timeline as its transcript.
+// Never infer shared timing merely from matching BPM, names or duration.
+export function timedRehearsalPlan(rows,{bpm=90,downbeat=0,duration=Infinity,introOverride=null}={}){
+ const lyrics=rows.filter(r=>r.text.trim());if(!lyrics.length)return null;
+ const valid=r=>r.timed===true&&Number.isFinite(r.start)&&Number.isFinite(r.end)&&r.end>r.start;
+ const anchors=lyrics.filter(valid);if(!anchors.length)return null;
+ const reliable=anchors.find(r=>!r.uncertain)||anchors[0];
+ for(let i=1;i<anchors.length;i++)if(anchors[i].start<anchors[i-1].start-.15)return null;
+ const shift=Number.isFinite(introOverride)?introOverride-reliable.start:0,toBeat=s=>(s-downbeat)*bpm/60;
+ let approximate=lyrics.some(r=>r.timingApproximate||r.uncertain||!valid(r));
+ const entries=lyrics.map((row,i)=>{
+  if(!valid(row)){
+   // Preserve the text, but don't schedule an unknown vocal as if it were proven.
+   const prev=lyrics.slice(0,i).reverse().find(valid),next=lyrics.slice(i+1).find(valid);
+   const at=Number.isFinite(row.start)?row.start:prev?.end??next?.start??reliable.start;
+   const safe=Math.max(0,at+shift);
+   return {row,start:toBeat(safe),end:toBeat(safe+.02),cue:false};
+  }
+  const start=Math.max(0,row.start+shift);
+  const next=lyrics.slice(i+1).find(valid)?.start;
+  const end=Math.max(start+.02,Math.min(row.end+shift,Number.isFinite(next)&&next>row.start?next+shift:Infinity));
+  // Suspect recognition before the first reliable vocal stays visible but
+  // is not automatically cued as singing. It can still be auditioned.
+  const cue=!(row.uncertain&&row.start<reliable.start);
+  return {row,start:toBeat(start),end:toBeat(end),cue};
+ });
+ const audible=entries.filter(e=>e.cue),last=audible.at(-1),first=audible[0];
+ return {entries,end:last?.end??0,automatic:false,conflict:false,overflow:Number.isFinite(duration)&&((last?.end??0)*60/bpm+downbeat)>duration+.1,timed:true,first:first?.start??0,approximate};
+}
+export function shiftRehearsalPlan(plan,firstBeat){
+ if(!plan.entries.length||!Number.isFinite(firstBeat))return plan;
+ const delta=firstBeat-plan.entries[0].start;
+ return {...plan,entries:plan.entries.map(e=>({...e,start:e.start+delta,end:e.end+delta})),end:plan.end+delta,first:firstBeat};
+}
+// Identify instrumental gaps from actual cue ranges, not from made-up lyric lines.
+export function cueState(plan,beat){
+ const active=plan.entries.findIndex(e=>e.cue!==false&&beat>=e.start&&beat<e.end);
+ if(active>=0)return {kind:'sing',index:active,secondsUntil:0};
+ const next=plan.entries.findIndex(e=>e.cue!==false&&e.start>beat);
+ if(next<0)return {kind:plan.entries.length?'outro':'empty',index:-1,secondsUntil:0};
+ const had=plan.entries.some(e=>e.cue!==false&&e.end<=beat);
+ return {kind:had?'instrumental':'intro',index:next,secondsUntil:Math.max(0,plan.entries[next].start-beat)};
+}

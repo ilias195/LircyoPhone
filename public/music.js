@@ -12,7 +12,7 @@ export function parsePastedLyrics(text){let section='';const rows=[];for(const r
 const ws=text=>String(text??'').replace(/\s+/gu,' ').trim();
 const timeOrNull=n=>Number.isFinite(n)?Math.max(0,n):null;
 export const MAX_ROWS=5000;
-export function transcriptFragment(chunks,text,start=null,end=null){const segments=(Array.isArray(chunks)?chunks:[]).filter(c=>typeof c?.text==='string'&&c.text.trim()).map(c=>({text:c.text,start:timeOrNull(c.start??c.timestamp?.[0]),end:timeOrNull(c.end??c.timestamp?.[1]),uncertain:!!c.uncertain}));const raw=typeof text==='string'&&text.trim()?text:segments.map(c=>c.text).join(' ');return {start:timeOrNull(start),end:timeOrNull(end),text:raw,segments};}
+export function transcriptFragment(chunks,text,start=null,end=null){const segments=(Array.isArray(chunks)?chunks:[]).filter(c=>typeof c?.text==='string'&&c.text.trim()).map(c=>({text:c.text,start:timeOrNull(c.start??c.timestamp?.[0]),end:timeOrNull(c.end??c.timestamp?.[1]),uncertain:!!c.uncertain,timed:c.timed!==false&&Number.isFinite(c.start??c.timestamp?.[0])&&Number.isFinite(c.end??c.timestamp?.[1])}));const raw=typeof text==='string'&&text.trim()?text:segments.map(c=>c.text).join(' ');return {start:timeOrNull(start),end:timeOrNull(end),text:raw,segments};}
 // Wrap long recognition spans at musical phrase boundaries without adding, deleting,
 // correcting or reordering any words. Intentional one-word responses remain possible.
 const terminal=/[.!?…]["'”’)]*$/u;
@@ -33,22 +33,40 @@ export function mergeTranscriptRows(rows,incoming){
   const near=prev&&Number.isFinite(prev.end)&&Number.isFinite(row.start)&&row.start-prev.end<=.85&&row.start-prev.end>=-1;
   // Do not collapse short intentional lines when punctuation, a silence, or a source newline marks a boundary.
   if(prev&&near&&!terminal.test(prev.text)&&!prev.hardBreak&&!row.hardBreak&&(a<=3||b<=2)&&a+b<=12){
-   const text=prev.text+' '+row.text;result[result.length-1]={...prev,text,originalText:text,end:row.end??prev.end,uncertain:prev.uncertain||row.uncertain};
+   const text=prev.text+' '+row.text;result[result.length-1]={...prev,text,originalText:text,end:row.end??prev.end,uncertain:prev.uncertain||row.uncertain,timed:prev.timed!==false&&row.timed!==false,timingApproximate:prev.timingApproximate||row.timingApproximate};
   }else result.push(row);
  }return result;
 }
 export function rowsFromTranscript(chunks,text,start=null,end=null){
  const fragment=transcriptFragment(chunks,text,start,end),raw=fragment.text;if(!raw.trim())return [];
- const aligned=fragment.segments.length&&ws(fragment.segments.map(c=>c.text).join(' '))===ws(raw);
+ const segmentWords=wordsOf(fragment.segments.map(c=>c.text).join(' ')),rawTokens=wordsOf(raw);
+ const tokenKey=x=>x.toLowerCase().replace(/[^\p{L}\p{N}'’]/gu,'').replace(/’/g,"'");
+ const aligned=fragment.segments.length&&(ws(fragment.segments.map(c=>c.text).join(' '))===ws(raw)||(segmentWords.length===rawTokens.length&&segmentWords.every((w,i)=>tokenKey(w.text)===tokenKey(rawTokens[i].text))));
  const explicitBreaks=/\r?\n/u.test(raw);
- const source=aligned&&!explicitBreaks?fragment.segments:[{text:raw,start:fragment.start??fragment.segments[0]?.start??null,end:fragment.end??fragment.segments.at(-1)?.end??null,uncertain:fragment.segments.some(c=>c.uncertain)}];
+ let source;
+ if(aligned){
+  // Preserve explicit newlines in the raw text while keeping the real model segments.
+  const rawWords=wordsOf(raw);let cursor=0;
+  source=fragment.segments.map(c=>{const n=wordsOf(c.text).length,first=rawWords[cursor],last=rawWords[cursor+n-1];cursor+=n;return {...c,text:first&&last?raw.slice(first.start,last.end):c.text};});
+ }else{
+  const first=fragment.segments[0],last=fragment.segments.at(-1);
+  source=[{text:raw,start:first?.start??fragment.start,end:last?.end??fragment.end,uncertain:true,timed:false}];
+ }
  let rows=[];
- for(const c of source){const phrases=splitLyricPhrases(c.text);const next=phrases.map(lyric=>makeRow(lyric,{originalText:lyric,start:c.start,end:c.end,uncertain:!!c.uncertain,hardBreak:explicitBreaks||phrases.length>1}));
- rows=mergeTranscriptRows(rows,next);}
+ for(const c of source){
+  const phrases=splitLyricPhrases(c.text),weights=phrases.map(p=>Math.max(1,wordsOf(p).length)),sum=weights.reduce((a,b)=>a+b,0);let used=0;
+  const hasTime=Number.isFinite(c.start)&&Number.isFinite(c.end)&&c.end>c.start;
+  const next=phrases.map((lyric,i)=>{
+   const a=hasTime?c.start+(c.end-c.start)*used/sum:c.start;used+=weights[i];
+   const b=hasTime?c.start+(c.end-c.start)*used/sum:c.end;
+   return makeRow(lyric,{originalText:lyric,start:a,end:b,timed:c.timed!==false&&hasTime,timingApproximate:phrases.length>1||c.timed===false,uncertain:!!c.uncertain,hardBreak:explicitBreaks||phrases.length>1});
+  });
+  rows=mergeTranscriptRows(rows,next);
+ }
  return rows;
 }
 export function rawTranscriptText(transcript){return (transcript?.fragments||[]).map(f=>f.text).filter(x=>typeof x==='string'&&x.trim()).join('\n');}
-export function cleanTranscript(value){if(!value||!Array.isArray(value.fragments))return null;return {filename:String(value.filename||'Opname').slice(0,200),engine:String(value.engine||'').slice(0,30),language:LANGS[value.language]?value.language:'en',complete:value.complete===true,fragments:value.fragments.slice(0,2500).map(f=>transcriptFragment(f?.segments,typeof f?.text==='string'?f.text:'',f?.start,f?.end))};}
+export function cleanTranscript(value){if(!value||!Array.isArray(value.fragments))return null;return {filename:String(value.filename||'Opname').slice(0,200),sourceKey:/^[0-9a-f]{64}$/.test(value.sourceKey||'')?value.sourceKey:null,sourceKind:value.sourceKind==='song'?'song':'vocal',engine:String(value.engine||'').slice(0,30),language:LANGS[value.language]?value.language:'en',complete:value.complete===true,fragments:value.fragments.slice(0,2500).map(f=>transcriptFragment(f?.segments,typeof f?.text==='string'?f.text:'',f?.start,f?.end))};}
 export const GENRES=['R&B','Pop','Funky','Mix','EDM'];
 export const BEAT_CONTEXTS=['uploaded','described','none'];
 export function cleanDirection(value={}){const genre=GENRES.includes(value?.genre)?value.genre:'';const beat=BEAT_CONTEXTS.includes(value?.beat)?value.beat:'';const description=String(value?.description||'').slice(0,500);const tempo=Number(value?.tempo);const valid=genre&&beat&&(beat!=='described'||description.trim());return {genre,beat,description,mood:String(value?.mood||'').slice(0,180),theme:String(value?.theme||'').slice(0,300),tempo:Number.isFinite(tempo)&&tempo>=40&&tempo<=240?tempo:null,confirmed:!!valid&&value.confirmed===true};}
@@ -140,4 +158,4 @@ export function sanitizeChords(chords,text){const n=wordsOf(text).length;const l
 export function planRows(rows,barsPerLine=1,meter=4){let bar=1;return rows.map(r=>{const out={...r,bar,beat:1};if(r.text.trim())bar+=Math.max(1,Number(barsPerLine)||1);return out;});}
 export function lineAtBeat(rows,bar,beat,meter=4){const target=(bar-1)*meter+beat-1;const eligible=rows.filter(r=>Number.isFinite(r.bar)&&r.bar>=1&&r.text.trim()).sort((a,b)=>(a.bar-b.bar)||((a.beat||1)-(b.beat||1)));let active=null,next=null;for(const r of eligible){const pos=(r.bar-1)*meter+(clamp(r.beat||1,1,meter)-1);if(pos<=target)active=r;else{next=r;break;}}return {active,next};}
 export function sheetText(project){const out=[project.title||'Untitled song',`${project.bpm||90} BPM · ${project.meter||4} tellen per maat`,''];let previous='';for(const row of project.rows||[]){if(row.section&&row.section!==previous){out.push(`[${row.section}]`);previous=row.section;}const words=wordsOf(row.text);if(!words.length){out.push('');continue;}const chordMap=new Map((row.chords||[]).map(c=>[c.word,c.name]));let chordLine='',lyricLine='';words.forEach((w,i)=>{const chord=chordMap.get(i)||'';const span=Math.max(w.text.length,chord.length)+1;lyricLine+=w.text.padEnd(span);chordLine+=chord.padEnd(span);});if(chordLine.trim())out.push(chordLine.trimEnd());out.push(lyricLine.trimEnd());}return out.join('\n');}
-export function projectImport(obj){if(!obj||!Array.isArray(obj.rows)||obj.rows.length>MAX_ROWS)throw new Error('Ongeldig LyricoPhone-project.');const seen=new Set();const rows=obj.rows.map(r=>{if(typeof r.text!=='string')throw new Error('Ongeldige lyricregel.');const text=r.text.slice(0,6000);let id=typeof r.id==='string'&&r.id.length<100?r.id:uid();if(seen.has(id))id=uid();seen.add(id);return makeRow(text,{id,...(typeof r.originalText==='string'?{originalText:r.originalText.slice(0,6000)}:{}),section:SECTIONS.includes(r.section)?r.section:'',chords:sanitizeChords(r.chords,text),bar:Number.isInteger(r.bar)&&r.bar>=1&&r.bar<=9999?r.bar:null,beat:clamp(Number(r.beat)||1,1,6),start:Number.isFinite(r.start)?Math.max(0,r.start):null,end:Number.isFinite(r.end)?Math.max(0,r.end):null,uncertain:!!r.uncertain});});return {version:3,transcript:cleanTranscript(obj.transcript),direction:cleanDirection(obj.direction),title:String(obj.title||'Untitled song').slice(0,140),language:LANGS[obj.language]?obj.language:'en',bpm:clamp(Number(obj.bpm)||90,40,240),meter:[3,4,6].includes(Number(obj.meter))?Number(obj.meter):4,downbeat:clamp(Number(obj.downbeat)||0,0,900),instrument:obj.instrument==='piano'?'piano':'guitar',rows};}
+export function projectImport(obj){if(!obj||!Array.isArray(obj.rows)||obj.rows.length>MAX_ROWS)throw new Error('Ongeldig LyricoPhone-project.');const seen=new Set();const rows=obj.rows.map(r=>{if(typeof r.text!=='string')throw new Error('Ongeldige lyricregel.');const text=r.text.slice(0,6000);let id=typeof r.id==='string'&&r.id.length<100?r.id:uid();if(seen.has(id))id=uid();seen.add(id);return makeRow(text,{id,...(typeof r.originalText==='string'?{originalText:r.originalText.slice(0,6000)}:{}),section:SECTIONS.includes(r.section)?r.section:'',chords:sanitizeChords(r.chords,text),bar:Number.isInteger(r.bar)&&r.bar>=1&&r.bar<=9999?r.bar:null,beat:clamp(Number(r.beat)||1,1,6),start:Number.isFinite(r.start)?Math.max(0,r.start):null,end:Number.isFinite(r.end)?Math.max(0,r.end):null,uncertain:!!r.uncertain,timed:r.timed===true,timingApproximate:!!r.timingApproximate});});return {version:3,transcript:cleanTranscript(obj.transcript),direction:cleanDirection(obj.direction),title:String(obj.title||'Untitled song').slice(0,140),language:LANGS[obj.language]?obj.language:'en',bpm:clamp(Number(obj.bpm)||90,40,240),meter:[3,4,6].includes(Number(obj.meter))?Number(obj.meter):4,downbeat:clamp(Number(obj.downbeat)||0,0,900),instrument:obj.instrument==='piano'?'piano':'guitar',rows};}

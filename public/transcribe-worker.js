@@ -43,16 +43,16 @@ self.onmessage=async({data})=>{
  if(!['transcribe','prepare'].includes(data.type)||busy)return;
  busy=true;
  try{
-   const {model,language,samples}=data;
+   const {model,language,samples,sourceKind}=data;
    const asr=await getModel(model);
    if(data.type==='prepare'){post('prepared',{model});return;}
    const parts=splitNearSilence(samples,SAMPLE_RATE,25,12);
    for(let index=0;index<parts.length;index++){
      const part=parts[index];
      post('phase',{phase:'inference',index,total:parts.length,start:part.start,end:part.end});
-     const result=await asr(part.samples,{language,task:'transcribe',return_timestamps:true});
+     const result=await asr(part.samples,{language,task:'transcribe',return_timestamps:true,...(sourceKind==='song'?{num_beams:5}: {})});
      const duration=part.end-part.start;
-     const chunks=(Array.isArray(result.chunks)?result.chunks:[]).map(c=>({...c,start:Number.isFinite(c.timestamp?.[0])?part.start+Math.max(0,Math.min(duration,c.timestamp[0])):part.start,end:Number.isFinite(c.timestamp?.[1])?part.start+Math.max(0,Math.min(duration,c.timestamp[1])):part.end}));
+     const chunks=(Array.isArray(result.chunks)?result.chunks:[]).map(c=>({...c,timed:Number.isFinite(c.timestamp?.[0])&&Number.isFinite(c.timestamp?.[1])&&c.timestamp[1]>c.timestamp[0],start:Number.isFinite(c.timestamp?.[0])?part.start+Math.max(0,Math.min(duration,c.timestamp[0])):part.start,end:Number.isFinite(c.timestamp?.[1])?part.start+Math.max(0,Math.min(duration,c.timestamp[1])):part.end}));
      // No grammar correction, lyric expansion, deduplication or section inference here.
      post('fragment',{index,total:parts.length,start:part.start,end:part.end,text:typeof result.text==='string'?result.text:'',chunks});
    }
