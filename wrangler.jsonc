@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "lyricophone",
+  "name": "lircyophone",
   "main": "src/worker.js",
   "compatibility_date": "2026-12-19",
   "assets": {
@@ -9,5 +9,6 @@
     "run_worker_first": ["/api/*"]
   },
   "ai": { "binding": "AI" },
+  "keep_vars": true,
   "observability": { "enabled": false }
 }
