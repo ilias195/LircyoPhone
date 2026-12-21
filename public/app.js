@@ -1,6 +1,7 @@
 import {SECTIONS,LANGS,clamp,wordsOf,makeRow,parsePastedLyrics,rowsFromTranscript,mergeTranscriptRows,transcriptFragment,rawTranscriptText,cleanDirection,directionReady,coachTips,MAX_ROWS,grammarIssues,localAlternative,normalizeCloudReview,combineIssues,suggestStructure,buildStructureDraft,songBlocks,songLyricsText,parseChord,chordShape,sanitizeChords,planRows,lineAtBeat,sheetText,projectImport} from './music.js';
 import {tempoAdvice,initialBeatGrid,meterLabel,rehearsalPlan,timedRehearsalPlan,shiftRehearsalPlan,cueState,rehearsalPosition,playbackRate,practiceClock} from './practice.js';
 import {analyzeRhythm} from './rhythm.js';
+import {openingCountIds,timelineMatch,recoverCueRows,countInPlan,startSingingAt} from './cue-sync.js';
 import {SAMPLE_RATE,formatTime,decodeAudio,audioFileKey,drawWave,pcmToWav,toBase64,splitNearSilence,normalizeCloudTranscript,tapBpm,beatPosition} from './audio.js';
 const $=id=>document.getElementById(id);const STORAGE='lyricophone-project-v2';
 const defaultProject=()=>({version:3,transcript:null,direction:cleanDirection(),title:'Untitled song',language:'en',bpm:90,meter:4,downbeat:0,instrument:'guitar',rows:[]});
@@ -8,7 +9,7 @@ let project=defaultProject();try{const saved=localStorage.getItem(STORAGE);if(sa
 let selected=project.rows[0]?.id||null,editId=null,reviewTab='ideas',cloudReview={},structure={},cloudEnabled=false,reviewing=false,grammarEnabled=project.language==='en',structureRequested=false,reviewRev=0,lineWish='',lineGoal='natural';
 let grammarReview={},grammarReviewing=false,grammarRev=0,autoCloudGrammar=false,engineTouched=false,structureDraft=[],draftRev=0,draftReviewing=false;
 let sourceFile=null,sourceURL=null,sourceTranscriptURL=null,sourceSamples=null,focusedSamples=null,sourceKey=null,sourceKindTouched=false,sourceDuration=0,sourceRev=0,sourcePreparing=false,transcribing=false,transcribeWorker=null,transcribeAbort=null,transcribeRev=0,capture=null,capturePublished=false,preparingModel=false,preparedModel=null;
-let beatFile=null,beatURL=null,beatDuration=0,beatKey=null,beatRev=0,analysisPending=false,rhythmWorker=null,rhythmCancel=null,toastTimer,saveTimer,tempoTimer,playing=false,practiceTimer=null,standaloneTime=0,clockStart=0,audioCtx=null,lastScheduled=-Infinity,currentPos={bar:1,beat:1,absolute:0},tapTimes=[],lastBeatKey='';
+let beatFile=null,beatURL=null,beatDuration=0,beatKey=null,beatRev=0,analysisPending=false,introSyncing=false,introSyncAbort=null,introCueRows=new Map(),rhythmWorker=null,rhythmCancel=null,toastTimer,saveTimer,tempoTimer,playing=false,practiceTimer=null,standaloneTime=0,clockStart=0,audioCtx=null,lastScheduled=-Infinity,currentPos={bar:1,beat:1,absolute:0},tapTimes=[],lastBeatKey='';
 const limits={audio:150*1024*1024,seconds:1200};const engineHints={small:'Groter model voor betere lokale herkenning. Aanbevolen op een Mac of pc; de eerste download kan groot zijn.',base:'Snelle start met een goede balans tussen snelheid en nauwkeurigheid. Je ziet elk klaar fragment direct.',tiny:'Lichtste lokale model. Minder nauwkeurig bij gezongen of gemompelde woorden.',cloud:'Whisper Large v3 Turbo op Cloudflare Workers AI. Je kiest bewust voor verzending van de audio; er kunnen Cloudflare AI-kosten ontstaan.'};
 $('engine').value='base';
 const h=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=String(text);return e;};
@@ -101,7 +102,7 @@ function terminateModel(){if(transcribeWorker){transcribeWorker.terminate();tran
 function failTranscription(error,rev){if(rev!==transcribeRev)return;terminateModel();transcribeAbort=null;if(capturePublished&&project.transcript){project.transcript.complete=false;save();}capture=null;setTranscribing(false);renderAll();showStatus('Transcriptie niet voltooid',`${error.message||error}. ${capturePublished?'De reeds herkende woorden zijn bewaard. ':''}Probeer standaard of snel lokaal of een korter fragment.`,0,true);}
 function appendTranscriptFragment(data,rev){if(rev!==transcribeRev||!transcribing||!capture)return;const fragment=transcriptFragment(data.chunks,data.text,data.start,data.end);capture.fragments.push(fragment);const rows=rowsFromTranscript(fragment.segments,fragment.text,fragment.start,fragment.end);if(!capturePublished&&rows.length){project.rows=[];project.transcript=capture;capturePublished=true;$('status-jump').hidden=false;sourceTranscriptURL=sourceURL;selected=null;editId=null;resetAdvice();}if(capturePublished&&rows.length){project.rows=mergeTranscriptRows(project.rows,rows);if(!selected)selected=project.rows[0]?.id||null;}if(capturePublished)save();renderLines();renderRaw();const count=wordsOf(rawTranscriptText(capture)).length;$('live-caption').textContent=`${count} woorden herkend · fragment ${data.index+1} van ${data.total} klaar · oorspronkelijke tekst`;showStatus('Letterlijke transcriptie',`${count} woorden zichtbaar. Fragment ${data.index+1} van ${data.total} verwerkt.`,(data.index+1)/data.total*100);}
 function finishTranscript(rev){if(rev!==transcribeRev||!capture)return;capture.complete=true;if(capturePublished||!project.rows.length){project.transcript=capture;save();}const count=wordsOf(rawTranscriptText(capture)).length;const shouldCloud=autoCloudGrammar&&capture.language==='en';capture=null;transcribeAbort=null;setTranscribing(false);grammarEnabled=project.language==='en';structureRequested=false;renderAll();if(!count){showStatus('Geen woorden gevonden','Probeer een helderdere vocal of het nauwkeurige model. Je eerdere werklyrics zijn niet vervangen.',100);return;}showStatus('Originele transcriptie gereed',`${count} woorden in opnamevolgorde. Mogelijke Engelse fouten worden geel gemarkeerd; niets is herschreven.`,100);setReviewTab(project.language==='en'?'grammar':'ideas');$('raw-panel').open=false;if(shouldCloud)void runGrammarAI(true);if(project.transcript?.sourceKind==='song'&&!beatURL&&sourceFile)void loadBeat(sourceFile);}
-async function runCloud(rev){transcribeAbort=new AbortController();const chunks=splitNearSilence(recognitionSamples(),SAMPLE_RATE,25,12);for(let i=0;i<chunks.length;i++){if(rev!==transcribeRev)return;const c=chunks[i];showStatus('Cloud AI luistert',`Fragment ${i+1} van ${chunks.length} · ${formatTime(c.start)}`,i/chunks.length*100);const wav=pcmToWav(c.samples);const res=await fetch('/api/transcribe',{method:'POST',headers:{'Content-Type':'application/json','X-LyricoPhone':'1'},body:JSON.stringify({audio:toBase64(wav),language:capture.language,sourceKind:capture.sourceKind}),signal:transcribeAbort.signal,credentials:'same-origin'});let json;try{json=await res.json();}catch{throw new Error('Cloudflare Access of de Worker heeft geen geldige reactie gegeven.');}if(!res.ok)throw new Error(json.error||`Cloud AI fout (${res.status})`);appendTranscriptFragment({index:i,total:chunks.length,start:c.start,end:c.end,text:typeof json.text==='string'?json.text:'',chunks:normalizeCloudTranscript(json,c.start,c.end-c.start)},rev);}finishTranscript(rev);}
+async function runCloud(rev){transcribeAbort=new AbortController();const chunks=splitNearSilence(recognitionSamples(),SAMPLE_RATE,25,capture.sourceKind==='song'?8:12,capture.sourceKind==='song'?24:0);for(let i=0;i<chunks.length;i++){if(rev!==transcribeRev)return;const c=chunks[i];showStatus('Cloud AI luistert',`Fragment ${i+1} van ${chunks.length} · ${formatTime(c.start)}`,i/chunks.length*100);const wav=pcmToWav(c.samples);const res=await fetch('/api/transcribe',{method:'POST',headers:{'Content-Type':'application/json','X-LyricoPhone':'1'},body:JSON.stringify({audio:toBase64(wav),language:capture.language,sourceKind:capture.sourceKind}),signal:transcribeAbort.signal,credentials:'same-origin'});let json;try{json=await res.json();}catch{throw new Error('Cloudflare Access of de Worker heeft geen geldige reactie gegeven.');}if(!res.ok)throw new Error(json.error||`Cloud AI fout (${res.status})`);appendTranscriptFragment({index:i,total:chunks.length,start:c.start,end:c.end,text:typeof json.text==='string'?json.text:'',chunks:normalizeCloudTranscript(json,c.start,c.end-c.start)},rev);}finishTranscript(rev);}
 function getTranscribeWorker(){if(!transcribeWorker)transcribeWorker=new Worker('./transcribe-worker.js',{type:'module'});return transcribeWorker;}
 function modelStatus(data){if(data.type==='phase')showStatus(data.phase==='inference'?'Lyrics herkennen':data.phase==='model'?'Whisper-model laden':'Lokale AI starten',data.phase==='inference'?`Fragment ${data.index+1} van ${data.total} · ${formatTime(data.start)}. Klaar fragment verschijnt meteen.`:'Bij het eerste gebruik worden de AI-gewichten gedownload.',data.phase==='inference'?data.index/data.total*100:null);if(data.type==='download')showStatus('Model downloaden',data.progress==null?'Bestanden voorbereiden…':`Beschikbare modelbestanden ${Math.floor(data.progress)}% · meer bestanden kunnen volgen.`,data.progress);}
 function runLocal(rev){const worker=getTranscribeWorker();worker.onerror=e=>failTranscription(new Error(e.message||'AI-worker kon niet starten'),rev);worker.onmessage=({data})=>{if(rev!==transcribeRev||!transcribing)return;modelStatus(data);if(data.type==='fragment')appendTranscriptFragment(data,rev);if(data.type==='done')finishTranscript(rev);if(data.type==='error')failTranscription(new Error(data.message),rev);};const copy=recognitionSamples().slice();worker.postMessage({type:'transcribe',sourceKind:capture.sourceKind,model:$('engine').value,language:LANGS[capture.language]||'english',samples:copy},[copy.buffer]);}
@@ -185,8 +186,8 @@ function renderAdvice(){
 }
 function lockBeatAnalysis(value){
  analysisPending=value;
- for(const id of ['bpm','base-bpm','playback-speed','meter','downbeat','tap-tempo','set-downbeat','use-advice','practice-reset','auto-plan','bars-per-line','timing-mode','intro-start','set-vocal-start'])$(id).disabled=value;
- $('practice-start').disabled=value||playing;
+ for(const id of ['bpm','base-bpm','playback-speed','meter','downbeat','tap-tempo','set-downbeat','use-advice','practice-reset','auto-plan','bars-per-line','timing-mode','sing-count-in','intro-start','set-vocal-start','sync-timing','cue-start-here'])$(id).disabled=value;
+ $('practice-start').disabled=value||playing;$('sync-timing').disabled=value||introSyncing;$('cue-start-here').disabled=value||introSyncing;
  $('preview-song').disabled=value||transcribing||!project.rows.some(r=>r.text.trim());
  $('assign-current').disabled=value||!activeRow();
  $('beat-audio').hidden=value;
@@ -221,30 +222,53 @@ function applyInitialBeatGrid(){
  if(beatURL){$('beat-analysis-summary').hidden=false;$('beat-analysis-summary').textContent=`${beatEstimate?'Automatisch ingesteld':'Voorlopig ingesteld'}: ${project.bpm} BPM · ${meterLabel(project.meter)} · tel 1 op ${project.downbeat.toFixed(2)} s${grid.provisional?' · onzeker ritme':''}`;}
  renderAll();
 }
-function matchingAudio(){return !!(beatFile&&sourceFile&&beatFile===sourceFile&&sourceTranscriptURL===sourceURL)||!!(beatKey&&project.transcript?.sourceKey&&beatKey===project.transcript.sourceKey);}
+function matchingAudio(){
+ return timelineMatch({beatKey,transcript:project.transcript,beatName:beatFile?.name,duration:beatDuration,sameFile:!!(beatFile&&sourceFile&&beatFile===sourceFile&&sourceTranscriptURL===sourceURL)});
+}
+function rowsForPractice(allowArchive){
+ const base=allowArchive?recoverCueRows(project.rows,project.transcript?.fragments):project.rows;
+ return base.map(r=>{const synced=introCueRows.get(r.id);return synced&&synced.originalText===(r.originalText||r.text)?{...r,start:synced.start,end:synced.end,timed:true,timingApproximate:synced.timingApproximate,uncertain:synced.uncertain}:r;});
+}
+function saveIntroSync(){
+ if(!beatKey)return;
+ project.practiceSync={audioKey:beatKey,introStart:introOverride(),cues:Array.from(introCueRows.values()).map(r=>({id:r.id,originalText:r.originalText,start:r.start,end:r.end,timingApproximate:r.timingApproximate,uncertain:r.uncertain}))};queueSave();
+}
+function restoreIntroSync(){
+ const saved=project.practiceSync;if(!beatKey||saved?.audioKey!==beatKey)return;
+ $('intro-start').value=saved.introStart??'';
+ introCueRows=new Map(saved.cues.map(r=>[r.id,r]));
+}
 function introOverride(){const v=$('intro-start').value;return v!==''&&Number.isFinite(Number(v))?Math.max(0,Number(v)):null;}
 function availableBeats(){return beatURL&&beatDuration>0?Math.max(0,(beatDuration-project.downbeat)*project.bpm/60):Infinity;}
 function rebuildPractice(){
- const mode=$('timing-mode').value,matched=matchingAudio(),useRecorded=!!beatURL&&(mode==='source'||mode==='auto'&&matched);
- const override=introOverride();
- const recorded=useRecorded?timedRehearsalPlan(project.rows,{bpm:project.bpm,downbeat:project.downbeat,duration:beatDuration||Infinity,introOverride:override}):null;
- if(recorded)practicePlan=recorded;
- else{
-  // Use the detected first trusted lyric as an intro hint only for shared media.
-  const first=useRecorded?project.rows.find(r=>r.timed&&!r.uncertain&&Number.isFinite(r.start)):null;
+ const mode=$('timing-mode').value,matched=matchingAudio(),useRecorded=!!beatURL&&(mode==='source'||mode==='auto'&&matched!=='none');
+ const override=introOverride(),countIds=$('sing-count-in').checked?new Set():openingCountIds(project.rows);
+ const recovered=rowsForPractice(useRecorded),hasSynced=introCueRows.size>0;
+ const recorded=useRecorded?timedRehearsalPlan(recovered,{bpm:project.bpm,downbeat:project.downbeat,duration:beatDuration||Infinity,introOverride:override,countIds}):null;
+ const firstLyric=recovered.find(r=>!countIds.has(r.id)&&r.text.trim()),confirmedFirst=firstLyric&&firstLyric.timed&&!firstLyric.uncertain?firstLyric:null;
+ const reliableRecorded=recorded&&recorded.entries.some(e=>!countIds.has(e.row.id)&&e.cue!==false);
+ if(reliableRecorded){
+  practicePlan=countInPlan(recorded,countIds);
+ }else{
+  const first=(useRecorded||(hasSynced&&firstLyric&&introCueRows.has(firstLyric.id)))?confirmedFirst:null;
   const startSeconds=override??first?.start??project.downbeat;
   const firstBeat=Math.max(0,(startSeconds-(beatURL?project.downbeat:0))*project.bpm/60);
   practicePlan=rehearsalPlan(project.rows,{meter:project.meter,barsPerLine:Number($('bars-per-line').value),availableBeats:Math.max(0,availableBeats()-firstBeat)});
-  if((override!==null||first)&&!project.rows.some(r=>r.bar))practicePlan=shiftRehearsalPlan(practicePlan,firstBeat);
-  practicePlan.timingFallback=useRecorded&&!recorded;
+  if((override!==null||first)&&!project.rows.some(r=>r.bar))practicePlan=startSingingAt(practicePlan,countIds,firstBeat);
+  else practicePlan=countInPlan(practicePlan,countIds);
+  practicePlan.timingFallback=useRecorded&&!reliableRecorded;
+  // Do not falsely cue lyrics immediately after a count-in in a known song.
+  // If no actual entrance was identified, let audio play while asking for sync.
+  practicePlan.waitForTiming=!!beatURL&&mode!=='grid'&&override===null&&!first&&!!firstLyric&&(countIds.size>0||project.transcript?.sourceKind==='song');
  }
+ practicePlan.match=matched;
  const box=$('karaoke-lines');box.replaceChildren();practiceNodes=[];lastIndex=-2;lastWord=-2;
  $('practice-song-title').textContent=project.title||'Untitled song';
  const headings=new Map(songBlocks(practicePlan.entries.map(e=>e.row)).filter(b=>b.section).map(b=>[b.rows[0].id,b.label]));
  for(const [index,entry] of practicePlan.entries.entries()){
   const row=entry.row;if(headings.has(row.id))box.append(h('h4','karaoke-section',headings.get(row.id)));
   const el=h('button','karaoke-row');el.type='button';el.setAttribute('aria-label',`Maat ${Math.floor(entry.start/project.meter)+1}: ${row.text}`);
-  if(entry.cue===false||row.uncertain&&practicePlan.timed){el.dataset.uncertain='true';el.append(h('small','cue-warning',entry.cue===false?'Tijd/zang onzeker · niet automatisch inzetten':'Controleer audio'));}
+  if(entry.countIn){el.classList.add('count-in');el.append(h('small','cue-warning','Gesproken aftelling · nog geen songtekst'));}else if(entry.cue===false||row.uncertain&&practicePlan.timed){el.dataset.uncertain='true';el.append(h('small','cue-warning',entry.cue===false?'Tijd/zang onzeker · niet automatisch inzetten':'Controleer audio'));}
   if(row.chords?.length)el.append(h('span','karaoke-chords',row.chords.map(c=>c.name).join('   ')));
   const tokens=wordsOf(row.text),words=[];let end=0;
   for(const token of tokens){if(token.start>end)el.append(document.createTextNode(row.text.slice(end,token.start)));const word=h('span','karaoke-word',token.text);el.append(word);words.push(word);end=token.end;}
@@ -253,16 +277,22 @@ function rebuildPractice(){
   box.append(el);practiceNodes.push({el,words});
  }
  if(!practiceNodes.length)box.append(h('p','karaoke-empty','Voeg lyrics toe om mee te zingen. Je kunt alvast de beat of metronoom afspelen.'));
- $('practice-plan-note').textContent=practicePlan.timed?('Originele audiotijdstempels · intro en pauzes behouden'+(practicePlan.approximate?' · sommige tijden geschat':'')+(practicePlan.overflow?' · audio korter dan tekst':'')):practicePlan.timingFallback?'Originele tijden onvolledig of herordend; voorlopig oefenraster.':practicePlan.conflict?'Maatkoppelingen overlappen of staan niet op volgorde. Tijdelijk automatisch gepland.':practicePlan.overflow?'De songplanning is langer dan de beat. Pas timing aan of gebruik een langere beat.':practicePlan.automatic?'Automatische oefentiming · tik op een lyricregel om te springen.':'Jouw maatindeling · tik op een lyricregel om te springen.';
+ $('practice-plan-note').textContent=practicePlan.timed?('Originele audiotijdstempels · intro en pauzes behouden'+(practicePlan.approximate?' · sommige tijden geschat':'')+(practicePlan.overflow?' · audio korter dan tekst':'')):practicePlan.waitForTiming?'Zanginzet nog onbekend · eerst synchroniseren.':practicePlan.timingFallback?'Originele tijden onvolledig of herordend; voorlopig oefenraster.':practicePlan.conflict?'Maatkoppelingen overlappen of staan niet op volgorde. Tijdelijk automatisch gepland.':practicePlan.overflow?'De songplanning is langer dan de beat. Pas timing aan of gebruik een langere beat.':practicePlan.automatic?'Automatische oefentiming · geen echte zanguitlijning.':'Jouw maatindeling · tik op een lyricregel om te springen.';
+ $('sync-strip').hidden=!beatURL||!project.rows.some(r=>r.text.trim());
+ $('sync-timing').disabled=analysisPending||introSyncing;
+ $('practice-start').disabled=playing||analysisPending||introSyncing;
+ $('cue-start-here').disabled=analysisPending||introSyncing;
+ $('sync-status').textContent=introSyncing?'Intro wordt opnieuw beluisterd…':practicePlan.timed?(practicePlan.match==='legacy'?'Waarschijnlijke originele zangtiming':'Originele zangtiming'):(practicePlan.waitForTiming?'Zangstart nog niet vastgesteld':'Oefenraster');
+ $('sync-detail').textContent=introSyncing?'De woorden worden niet aangepast.':practicePlan.timed?(practicePlan.match==='legacy'?'Oud project: naam en lengte komen overeen. Controleer het intro.':'Herkenning uit audiotijdstempels. Klopt de inzet niet? Synchroniseer het intro opnieuw.'):'Geen bevestigde zangtiming. Synchroniseer of tik op Zang begint hier tijdens het luisteren.';
  planDirty=false;renderAdvice();
 }
 function updateKaraoke(beat){
  const result=rehearsalPosition(practicePlan,beat),{index,word}=result,cue=cueState(practicePlan,beat);
  const showIndex=cue.kind==='sing'?index:cue.kind==='outro'?practiceNodes.length:cue.index;
- const cueLabels={empty:'Voeg lyrics toe',intro:'Instrumentaal intro · wacht met zingen',instrumental:'Instrumentale pauze',sing:'Zing mee',outro:'Geen volgende lyric · instrumentaal / outro'};
+ const cueLabels={empty:'Voeg lyrics toe','count-in':'Aftelling · luister en tel mee','timing-needed':'Wacht op de zanginzet · synchroniseer intro',intro:'Intro / ad-lib · wacht met zingen',instrumental:'Instrumentale pauze',sing:'Zing mee',outro:'Geen volgende lyric · instrumentaal / outro'};
  $('practice-cue').dataset.kind=cue.kind;$('cue-label').textContent=cueLabels[cue.kind];$('cue-countdown').textContent=cue.kind==='intro'||cue.kind==='instrumental'?formatTime(Math.ceil(cue.secondsUntil*60/(project.bpm*practiceSpeed))):'';
  if(showIndex!==lastIndex||cue.kind!==$('karaoke-viewport').dataset.cue){
-  for(const [i,n] of practiceNodes.entries()){n.el.classList.toggle('active',cue.kind==='sing'&&i===index);n.el.classList.toggle('past',i<showIndex);n.el.removeAttribute('aria-current');for(const w of n.words)w.classList.remove('current','sung');}
+  for(const [i,n] of practiceNodes.entries()){n.el.classList.toggle('active',cue.kind==='sing'&&i===index);n.el.classList.toggle('counting',cue.kind==='count-in'&&i===cue.index);n.el.classList.toggle('past',i<showIndex);n.el.removeAttribute('aria-current');for(const w of n.words)w.classList.remove('current','sung');}
   const node=practiceNodes[showIndex];if(node){if(cue.kind==='sing')node.el.setAttribute('aria-current','true');if($('auto-scroll').checked){const view=$('karaoke-viewport');const target=node.el.offsetTop-view.clientHeight*.32;view.scrollTo({top:Math.max(0,target),behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});}}
   $('karaoke-viewport').dataset.cue=cue.kind;lastIndex=showIndex;lastWord=-2;
  }
@@ -306,7 +336,7 @@ function beginPlayback(){
  practiceTimer=setInterval(tick,25);tick();
 }
 async function startPractice(native=false){
- if(analysisPending){if(beatURL)$('beat-audio').pause();toast('Even wachten: de beat wordt geanalyseerd.');return;}
+ if(analysisPending||introSyncing){if(beatURL)$('beat-audio').pause();toast('Even wachten: audio wordt geanalyseerd.');return;}
  if(playing||practiceStarting)return;
  if(planDirty)rebuildPractice();
  if(!native&&!beatURL&&practicePlan.end>0&&secondsNow()*project.bpm/60>=practicePlan.end)seekPractice(0);
@@ -333,7 +363,7 @@ async function previewSong(){
 }
 function exitPreview(){stopPractice();document.body.classList.remove('practice-focus');$('exit-preview').hidden=true;$('workspace').scrollIntoView({block:'start'});}
 function clearBeat(){
- beatRev++;cancelRhythmAnalysis();stopPractice();beatFile=null;beatKey=null;beatDuration=0;beatEstimate=null; $('intro-start').value='';$('timing-mode').value='auto';$('beat-audio').pause();$('beat-audio').removeAttribute('src');$('beat-audio').load();if(beatURL)URL.revokeObjectURL(beatURL);beatURL=null;
+ beatRev++;introSyncAbort?.abort();introSyncAbort=null;introSyncing=false;introCueRows.clear();cancelRhythmAnalysis();stopPractice();beatFile=null;beatKey=null;beatDuration=0;beatEstimate=null; $('intro-start').value='';$('timing-mode').value='auto';$('beat-audio').pause();$('beat-audio').removeAttribute('src');$('beat-audio').load();if(beatURL)URL.revokeObjectURL(beatURL);beatURL=null;
  $('beat-file').value='';$('beat-card').hidden=true;$('beat-label').textContent='Upload je beat';$('bpm-estimate').textContent='Zonder beat';standaloneTime=0;clockAnchor=0;practiceSpeed=1;lockBeatAnalysis(false);syncTempoInputs();renderBeat(true);
 }
 async function loadBeat(file){
@@ -341,7 +371,7 @@ async function loadBeat(file){
  clearBeat();const rev=++beatRev;beatFile=file;beatURL=URL.createObjectURL(file);lockBeatAnalysis(true);
  $('beat-context').value='uploaded';directionChanged();$('beat-audio').src=beatURL;$('beat-audio').playbackRate=1;$('beat-name').textContent=file.name;$('beat-meta').textContent=`${(file.size/1048576).toFixed(1)} MB`;$('beat-card').hidden=false;$('beat-label').textContent='Andere beat kiezen';$('bpm-estimate').textContent='Analyseren…';
  try{
-  const same=file===sourceFile&&sourceSamples;const [data,key]=await Promise.all([same?Promise.resolve({samples:sourceSamples.slice(),duration:sourceDuration}):decodeAudio(file,limits.seconds),same?Promise.resolve(sourceKey):audioFileKey(file)]);if(rev!==beatRev)return;beatKey=key;beatDuration=data.duration;$('beat-meta').textContent=`${(file.size/1048576).toFixed(1)} MB · ${formatTime(data.duration)}`;
+  const same=file===sourceFile&&sourceSamples;const [data,key]=await Promise.all([same?Promise.resolve({samples:sourceSamples.slice(),duration:sourceDuration}):decodeAudio(file,limits.seconds),same?Promise.resolve(sourceKey):audioFileKey(file)]);if(rev!==beatRev)return;beatKey=key;beatDuration=data.duration;restoreIntroSync();$('beat-meta').textContent=`${(file.size/1048576).toFixed(1)} MB · ${formatTime(data.duration)}`;
   beatEstimate=await analyzeBeatInWorker(data.samples);if(rev!==beatRev)return;
   $('bpm-estimate').textContent=beatEstimate?(beatEstimate.tempoUncertain||!beatEstimate.meterDetected?'Deels onzeker':'Auto ingesteld'):'Geen vast ritme';
  }catch(e){if(rev!==beatRev)return;beatEstimate=null;$('bpm-estimate').textContent='Analyse onzeker';}
@@ -349,6 +379,42 @@ async function loadBeat(file){
  // Use detected values even when meter identification needs a labeled default.
  renderAdvice();applyInitialBeatGrid();lockBeatAnalysis(false);renderBeat(true);
  toast(beatEstimate?'Beat geanalyseerd. BPM, maat en starttel zijn ingesteld.':'Geen betrouwbaar ritme gevonden. Een voorlopige timing is ingesteld.');
+}
+async function synchronizeIntro(){
+ if(!beatFile||analysisPending||introSyncing)return;
+ // Old projects with a matching archive already get automatic recovery; a
+ // re-listen is an optional paid/quota-consuming recognition request.
+ if(!cloudEnabled){if(matchingAudio()!=='none'){renderBeat(true);toast('Originele tijdstempels opnieuw gekoppeld.');}else toast('Cloud AI is niet beschikbaar. Tik op Zang begint hier bij de eerste echte lyric.');return;}
+ if(!confirm('Laat Cloud AI de eerste 32 seconden van deze oefen-track opnieuw beluisteren om de zangstart te verbeteren? Dit gebruikt AI-tegoed. Je tekst blijft ongewijzigd.'))return;
+ const rev=beatRev,file=beatFile,rowSnapshot=project.rows.map(r=>({...r,timed:false}));introSyncing=true;introSyncAbort=new AbortController();stopPractice();renderBeat(true);
+ try{
+  const data=file===sourceFile&&sourceSamples?{samples:sourceSamples,focused:focusedSamples}:await decodeAudio(file,limits.seconds,{vocalFocus:true});if(rev!==beatRev)return;
+  // Keep the windows short around the spoken count and musical opening.
+  const source=(data.focused||data.samples).subarray(0,SAMPLE_RATE*32),chunks=splitNearSilence(source,SAMPLE_RATE,6.5,6.5),fragments=[];
+  for(const chunk of chunks){
+   const response=await fetch('/api/transcribe',{method:'POST',headers:{'Content-Type':'application/json','X-LyricoPhone':'1'},credentials:'same-origin',signal:introSyncAbort.signal,body:JSON.stringify({audio:toBase64(pcmToWav(chunk.samples)),language:project.language,sourceKind:'song'})});
+   const result=await response.json();if(rev!==beatRev)return;if(!response.ok)throw new Error(result.error||'Intro herkennen mislukt.');
+   fragments.push(transcriptFragment(normalizeCloudTranscript(result,chunk.start,chunk.end-chunk.start),result.text,chunk.start,chunk.end));
+  }
+  const aligned=recoverCueRows(rowSnapshot,fragments,{openingOnly:true,force:true});const matches=aligned.filter(r=>r.timed);
+  if(!matches.length){toast('Geen betrouwbare overeenkomst met de huidige lyrics. Luister en tik op Zang begint hier.');return;}
+  for(const r of matches)introCueRows.set(r.id,{...r,originalText:(r.originalText||r.text)});
+  const countIds=$('sing-count-in').checked?new Set():openingCountIds(project.rows);
+  const first=aligned.find(r=>!countIds.has(r.id)&&r.text.trim());
+  if(first?.timed&&!first.uncertain){
+   // Correct the first vocal without changing the existing source transcript.
+   // Shared audio can retain recorded timings for the rest of the song.
+   if(matchingAudio()==='none'&&$('timing-mode').value!=='source')$('intro-start').value=String(Math.round(first.start*1000)/1000);
+   else $('intro-start').value='';
+   toast('Zanginzet opnieuw gekoppeld op '+formatTime(first.start)+'.');
+  }else toast('Enkele tijdstempels herkend, maar de eerste gezongen zin blijft onzeker.');saveIntroSync();
+ }catch(e){if(rev===beatRev&&e.name!=='AbortError')toast(e.message||'Synchroniseren mislukt.');}
+ finally{if(rev===beatRev){introSyncing=false;introSyncAbort=null;renderBeat(true);}}
+}
+function setVocalStartHere(){
+ if(!beatURL||analysisPending)return;
+ const time=secondsNow();$('intro-start').value=String(Math.round(time*1000)/1000);
+ saveIntroSync();renderBeat(true);toast('Eerste echte lyric ingesteld op '+formatTime(time)+'.');
 }
 function exportFile(filename,text,type){const url=URL.createObjectURL(new Blob([text],{type}));const a=h('a');a.href=url;a.download=filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),4000);}
 function filename(){return (project.title||'LyricoPhone').replace(/[^\p{L}\p{N}\-_. ]/gu,'').trim().slice(0,80)||'LyricoPhone';}
@@ -394,7 +460,7 @@ $('exit-preview').addEventListener('click',exitPreview);
 for(const link of document.querySelectorAll('.brand,.nav-link'))link.addEventListener('click',()=>{if(document.body.classList.contains('practice-focus')&&link.getAttribute('href')!=='#practice'){stopPractice();document.body.classList.remove('practice-focus');$('exit-preview').hidden=true;}});
 $('auto-scroll').addEventListener('change',()=>{$('back-to-current').hidden=$('auto-scroll').checked;lastIndex=-2;renderBeat();});
 $('back-to-current').addEventListener('click',()=>{$('auto-scroll').checked=true;$('back-to-current').hidden=true;lastIndex=-2;renderBeat();});
-$('timing-mode').addEventListener('change',()=>renderBeat(true));$('intro-start').addEventListener('change',()=>renderBeat(true));$('set-vocal-start').addEventListener('click',()=>{$('intro-start').value=String(Math.round(secondsNow()*10)/10);renderBeat(true);toast('Zangstart ingesteld.');});$('bars-per-line').addEventListener('change',()=>renderBeat(true));
+$('sync-timing').addEventListener('click',synchronizeIntro);$('cue-start-here').addEventListener('click',setVocalStartHere);$('sing-count-in').addEventListener('change',()=>renderBeat(true));$('timing-mode').addEventListener('change',()=>renderBeat(true));$('intro-start').addEventListener('change',()=>{saveIntroSync();renderBeat(true);});$('set-vocal-start').addEventListener('click',setVocalStartHere);$('bars-per-line').addEventListener('change',()=>renderBeat(true));
 $('auto-plan').addEventListener('click',()=>{if(!project.rows.some(r=>r.text.trim()))return toast('Voeg eerst lyricregels toe.');if(project.rows.some(r=>r.bar)&&!confirm('Handmatige maatkoppelingen vervangen door de automatische timing?'))return;const plan=rehearsalPlan(project.rows.map(r=>({...r,bar:null})),{meter:project.meter,barsPerLine:Number($('bars-per-line').value),availableBeats:availableBeats()});$('timing-mode').value='grid';const mapping=new Map(plan.entries.map(e=>[e.row.id,e.start]));for(const row of project.rows){if(mapping.has(row.id)){const start=mapping.get(row.id);row.bar=Math.floor(start/project.meter)+1;row.beat=start%project.meter+1;}}renderAll();toast('Automatische timing bewaard in je lyricregels.');});
 $('assign-current').addEventListener('click',()=>{const row=activeRow();if(!row)return;row.bar=currentPos.bar;row.beat=Math.max(1,currentPos.beat);renderAll();toast(`Regel gekoppeld aan maat ${row.bar}, tel ${row.beat}.`);});
 $('instrument').addEventListener('change',()=>{project.instrument=$('instrument').value;queueSave();renderSheet();});$('print-sheet').addEventListener('click',()=>window.print());$('export-project').addEventListener('click',()=>{save();exportFile(`${filename()}.lyricophone.json`,JSON.stringify(project,null,2),'application/json');});$('export-sheet').addEventListener('click',()=>exportFile(`${filename()}-lyrics-chords.txt`,sheetText(project),'text/plain;charset=utf-8'));$('copy-sheet').addEventListener('click',()=>copyText(sheetText(project)));$('import-project').addEventListener('click',()=>$('project-file').click());$('project-file').addEventListener('change',async()=>{const file=$('project-file').files?.[0];if(!file)return;try{if(file.size>2*1024*1024)throw new Error('Projectbestand is te groot.');const next=projectImport(JSON.parse(await file.text()));if(project.rows.length&&!confirm('Huidig project vervangen?'))return;transcribeRev++;transcribeAbort?.abort();terminateModel();setTranscribing(false);clearVocal();clearBeat();project=next;capture=null;capturePublished=false;resetAdvice();selected=project.rows[0]?.id||null;editId=null;syncProjectInputs();renderAll();toast('Project geopend. Upload eventueel opnieuw je opname en beat.');}catch(e){toast(e.message||'Project kon niet worden geopend.');}finally{$('project-file').value='';}});$('new-project').addEventListener('click',()=>{if(project.rows.length&&!confirm('Een nieuw leeg project maken? Bewaar je huidige project eerst.'))return;transcribeRev++;transcribeAbort?.abort();terminateModel();setTranscribing(false);clearVocal();clearBeat();project=defaultProject();capture=null;capturePublished=false;selected=null;editId=null;resetAdvice();syncProjectInputs();renderAll();toast('Nieuw project gemaakt.');});

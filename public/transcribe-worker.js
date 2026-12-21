@@ -46,7 +46,7 @@ self.onmessage=async({data})=>{
    const {model,language,samples,sourceKind}=data;
    const asr=await getModel(model);
    if(data.type==='prepare'){post('prepared',{model});return;}
-   const parts=splitNearSilence(samples,SAMPLE_RATE,25,12);
+   const parts=splitNearSilence(samples,SAMPLE_RATE,25,sourceKind==='song'?8:12,sourceKind==='song'?24:0);
    for(let index=0;index<parts.length;index++){
      const part=parts[index];
      post('phase',{phase:'inference',index,total:parts.length,start:part.start,end:part.end});
