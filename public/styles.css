@@ -30,3 +30,4 @@ body.practice-focus .workspace,body.practice-focus .project-header,body.practice
 .karaoke-viewport.is-playing .karaoke-word.current::before{content:'';position:absolute;left:calc(50% - 4px);top:-5px;height:8px;width:8px;border-radius:50%;background:#23745a;transform:translateY(var(--bounce,0px));pointer-events:none}
 @media(max-width:760px){.practice-controls{display:contents}.practice-controls .upload-zone{order:0}.practice-controls .audio-card{order:1}.beat-stage{order:2}.practice-controls .tempo-advice{order:3}.practice-controls .practice-settings{order:4}body.practice-focus .beat-stage{grid-row:auto;order:2}}
 @media(prefers-reduced-motion:reduce){.karaoke-viewport.is-playing .karaoke-word.current::before{transform:none!important}}
+.beat-analysis-summary{font-size:12px;line-height:1.55;border-radius:8px;padding:8px 10px;margin:9px 0;color:var(--green);background:#e8f1e7;overflow-wrap:anywhere}

@@ -7,10 +7,21 @@ export function tempoAdvice({genre='',description='',mood='',estimate=null,known
  const context=description.toLowerCase(), feeling=mood.toLowerCase();
  const slow=/rustig|ballad|slow|mellow|melancho|acoustic|akoestisch/.test(context+' '+feeling);
  const bpm=estimate?.bpm||knownBpm||(slow?Math.max(65,style[0]-15):style[0]);
- const meter=/\b6\s*[\/-]\s*8\b|zesachtste|two groups of three/.test(context)?6:/\b3\s*[\/-]\s*4\b|wals|waltz/.test(context)?3:4;
- const bpmReason=estimate?'De regelmatige aanslagen in je beat wijzen op dit tempo. Controleer of je niet het halve of dubbele tempo hoort.':knownBpm?'Dit is het BPM dat je bij je songrichting opgaf. Controleer of het past bij je melodie.':`Startpunt voor ${genre||'je song'}: ${style[1]}. ${slow?'Een wat rustiger tempo geeft je meer ademruimte.':''}`;
- const meterReason=meter===6?'Je beatbeschrijving noemt een zesdelige maat. Tel twee groepen van drie pulsen.':meter===3?'Je beatbeschrijving wijst op een walsmaat. Tel één-twee-drie.':`Vier tellen per maat zijn een praktisch startpunt voor ${genre||'populaire muziek'}: tel 1-2-3-4 en voel de eerste tel.`;
- return {bpm:Math.round(clamp(Number(bpm)||95,40,240)*10)/10,meter,bpmReason,meterReason:meterReason+' De maatsoort is een suggestie, niet gemeten uit de audio.'};
+ const describedMeter=/\b6\s*[\/-]\s*8\b|zesachtste|two groups of three/.test(context)?6:/\b3\s*[\/-]\s*4\b|wals|waltz/.test(context)?3:4;
+ const audioMeter=[3,4,6].includes(estimate?.meter)&&estimate.meterDetected;
+ const meter=audioMeter?estimate.meter:describedMeter;
+ const bpmReason=estimate?'De regelmatige aanslagen in je beat wijzen op dit tempo.'+(estimate.tempoUncertain?' Half/dubbel tempo of een onregelmatige puls is mogelijk.':' Het gevonden tempo is automatisch ingesteld.'):knownBpm?'Dit is het BPM dat je bij je songrichting opgaf. Controleer of het past bij je melodie.':`Startpunt voor ${genre||'je song'}: ${style[1]}. ${slow?'Een wat rustiger tempo geeft je meer ademruimte.':''}`;
+ let meterReason;
+ if(audioMeter)meterReason=meter===6?'Een terugkerende accentgroep van zes pulsen wijst op 6/8 (twee groepen van drie). BPM telt hier alle zes achtsten.':`Terugkerende accenten om de ${meter} tellen wijzen op ${meter}/4.`;
+ else{
+  meterReason=meter===6?'Je beatbeschrijving noemt een zesdelige maat. Tel twee groepen van drie pulsen.':meter===3?'Je beatbeschrijving wijst op een walsmaat. Tel één-twee-drie.':`Vier tellen per maat zijn een praktisch startpunt voor ${genre||'populaire muziek'}: tel 1-2-3-4 en voel de eerste tel.`;
+  meterReason+=estimate?' De maat kon niet betrouwbaar uit de audio worden herkend; dit is een voorlopige instelling.':' De maatsoort is een suggestie, niet gemeten uit de audio.';
+ }
+ return {bpm:Math.round(clamp(Number(bpm)||95,40,240)*100)/100,meter,bpmReason,meterReason};
+}
+// A new beat always receives a complete starting grid, not the previous beat's BPM or offset.
+export function initialBeatGrid(estimate,fallback){
+ return {bpm:estimate?.bpm||fallback.bpm,meter:estimate?.meterDetected?estimate.meter:fallback.meter,downbeat:Number.isFinite(estimate?.downbeat)?Math.max(0,estimate.downbeat):0,speed:1,provisional:!estimate||!!estimate.tempoUncertain||!estimate.meterDetected};
 }
 export function lineBeats(row,meter,barsPerLine=0){
  if(barsPerLine>0)return meter*barsPerLine;

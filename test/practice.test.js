@@ -42,7 +42,7 @@ test('changing playback speed retains position: a tempo slowdown only changes fu
 });
 test('rhythm advice distinguishes a measured tempo from genre and metric suggestions',()=>{
  const r=tempoAdvice({genre:'Funky',estimate:{bpm:103.4},description:'dance groove'});
- assert.equal(r.bpm,103.4);assert.equal(r.meter,4);assert.match(r.bpmReason,/aanslagen/);assert.match(r.meterReason,/niet gemeten/);
+ assert.equal(r.bpm,103.4);assert.equal(r.meter,4);assert.match(r.bpmReason,/aanslagen/);assert.match(r.meterReason,/niet betrouwbaar/);
  assert.equal(tempoAdvice({genre:'EDM'}).bpm,124);
  assert.equal(tempoAdvice({genre:'R&B',description:'slow ballad 6/8'}).meter,6);
  assert.equal(tempoAdvice({genre:'Pop',description:'wals'}).meter,3);
