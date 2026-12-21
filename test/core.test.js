@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {makeRow,grammarIssues,applyIssues,localAlternative,suggestStructure,parseChord,chordShape,sanitizeChords,planRows,lineAtBeat,sheetText,projectImport,normalizeCloudReview,parsePastedLyrics,transcriptFragment,rowsFromTranscript,rawTranscriptText,directionReady,cleanDirection,coachTips,GENRES} from '../public/music.js';
+import {makeRow,grammarIssues,applyIssues,localAlternative,suggestStructure,parseChord,chordShape,sanitizeChords,planRows,lineAtBeat,sheetText,projectImport,normalizeCloudReview,parsePastedLyrics,transcriptFragment,rowsFromTranscript,rawTranscriptText,directionReady,cleanDirection,coachTips,GENRES,mergeTranscriptRows,buildStructureDraft,songBlocks,songLyricsText} from '../public/music.js';
 import {pcmToWav,splitNearSilence,detectTempo,tapBpm,beatPosition,normalizeCloudTranscript} from '../public/audio.js';
 test('grammar matches exact words with an improvement and preserves intentional language',()=>{let text="i dont know why she don't love me";const issues=grammarIssues(text);assert.ok(issues.length>=3);assert.equal(applyIssues(text,issues),"I don't know why she doesn't love me");assert.equal(grammarIssues('Your beautiful eyes are all I need').length,0);assert.equal(grammarIssues('I was ill').length,0);assert.equal(localAlternative('I do not know').text,"I don't know");});
 test('cloud corrections must match the exact original wording',()=>{const r=makeRow('I need you');const result=normalizeCloudReview([r],{lines:[{id:r.id,corrections:[{original:'I need they',replacement:'I need them',reason:'fake'},{original:'need',replacement:'want',reason:'possible'}],alternative:'I want you',section:'Chorus',sectionReason:'Hook'}]});assert.equal(result[r.id].issues.length,1);assert.equal(result[r.id].issues[0].original,'need');assert.equal(result[r.id].section.section,'Chorus');});
@@ -41,4 +41,30 @@ test('short first fragment enables earlier results without discarding any sample
   assert.ok(chunks.every(c=>c.samples.length<=16000*25));
   assert.equal(chunks.reduce((sum,c)=>sum+c.samples.length,0),samples.length);
   for(let i=1;i<chunks.length;i++)assert.equal(chunks[i-1].end,chunks[i].start);
+});
+
+test('word-level recognition is joined into lyric phrases without losing or inventing words',()=>{
+ const source=['I','dont','know','why','you','left.','Stay','with','me','tonight.'];
+ const segments=source.map((text,i)=>({text,start:i*.35,end:i*.35+.3}));
+ const raw=source.join(' ');const rows=rowsFromTranscript(segments,raw,0,4);
+ assert.deepEqual(rows.map(r=>r.text),['I dont know why you left.','Stay with me tonight.']);
+ assert.equal(rows.map(r=>r.text).join(' '),raw);
+ assert.ok(grammarIssues(rows[0].text).length);
+ const across=mergeTranscriptRows(rowsFromTranscript([{text:'I need',start:0,end:1}],'I need',0,1),rowsFromTranscript([{text:'you tonight.',start:1.1,end:3}],'you tonight.',1.1,3));
+ assert.equal(across[0].text,'I need you tonight.');assert.equal(across[0].originalText,'I need you tonight.');
+ const isolated=rowsFromTranscript([{text:'Why?',start:0,end:.5},{text:'I need you',start:2,end:4}],'Why? I need you');
+ assert.deepEqual(isolated.map(r=>r.text),['Why?','I need you']);
+ const long='I remember the rain on the windows and how you smiled when I told you I would always stay with you forever';
+ const wrapped=rowsFromTranscript([],long);assert.equal(wrapped.map(r=>r.text).join(' '),long);assert.ok(wrapped.length>1);assert.ok(wrapped.every(r=>r.text.split(/\s+/).length>2));
+});
+test('structure proposal is a detached, editable, genre-coach draft preserving all source rows exactly once',()=>{
+ const rows=['I wait at night','Take me home','Hey','A different feeling','Take me home','The end'].map(text=>makeRow(text,{originalText:text}));
+ const sections=['Verse','Chorus','Intro','Bridge','Chorus','Outro'];const advice=Object.fromEntries(rows.map((row,i)=>[row.id,{section:sections[i],reason:'Sample reason'}]));
+ const original=JSON.stringify(rows);const draft=buildStructureDraft(rows,advice);
+ assert.deepEqual(draft.map(r=>r.section),['Intro','Verse','Chorus','Bridge','Chorus','Outro']);assert.equal(JSON.stringify(rows),original);
+ assert.equal(new Set(draft.map(r=>r.id)).size,rows.length);assert.deepEqual([...draft.map(r=>r.text)].sort(),[...rows.map(r=>r.text)].sort());
+ draft[0].text='Changed only in draft';assert.equal(rows[2].text,'Hey');
+ assert.deepEqual(songBlocks(draft).map(b=>b.label),['Intro','Verse 1','Chorus','Bridge','Chorus','Outro']);
+ const song=songLyricsText({title:'Our song',rows:draft});
+ assert.match(song,/Our song\n\n\[Intro\]\nChanged only in draft\n\n\[Verse 1\]/);assert.equal((song.match(/Take me home/g)||[]).length,2);assert.ok(!song.includes('BPM'));
 });

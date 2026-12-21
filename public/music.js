@@ -13,7 +13,40 @@ const ws=text=>String(text??'').replace(/\s+/gu,' ').trim();
 const timeOrNull=n=>Number.isFinite(n)?Math.max(0,n):null;
 export const MAX_ROWS=5000;
 export function transcriptFragment(chunks,text,start=null,end=null){const segments=(Array.isArray(chunks)?chunks:[]).filter(c=>typeof c?.text==='string'&&c.text.trim()).map(c=>({text:c.text,start:timeOrNull(c.start??c.timestamp?.[0]),end:timeOrNull(c.end??c.timestamp?.[1]),uncertain:!!c.uncertain}));const raw=typeof text==='string'&&text.trim()?text:segments.map(c=>c.text).join(' ');return {start:timeOrNull(start),end:timeOrNull(end),text:raw,segments};}
-export function rowsFromTranscript(chunks,text,start=null,end=null){const fragment=transcriptFragment(chunks,text,start,end),raw=fragment.text;if(!raw.trim())return [];const aligned=fragment.segments.length&&ws(fragment.segments.map(c=>c.text).join(' '))===ws(raw);const source=aligned?fragment.segments:[{text:raw,start:fragment.start??fragment.segments[0]?.start??null,end:fragment.end??fragment.segments.at(-1)?.end??null,uncertain:fragment.segments.some(c=>c.uncertain)}];const rows=[];for(const c of source){const phrases=c.text.split(/\r?\n+|(?<=[.!?])\s+(?=\S)/u).map(x=>x.trim()).filter(Boolean);for(const lyric of phrases)rows.push(makeRow(lyric,{originalText:lyric,start:c.start,end:c.end,uncertain:!!c.uncertain}));}return rows;}
+// Wrap long recognition spans at musical phrase boundaries without adding, deleting,
+// correcting or reordering any words. Intentional one-word responses remain possible.
+const terminal=/[.!?…]["'”’)]*$/u;
+const pauseBoundary=/[,;:]["'”’)]*$/u;
+function splitLyricPhrases(text){
+ const parts=String(text).split(/\r?\n+|(?<=[.!?…])\s+(?=\S)/u).map(x=>x.trim()).filter(Boolean),out=[];
+ for(const part of parts){let remaining=part;while(wordsOf(remaining).length>14){
+   const words=wordsOf(remaining);let split=10;
+   // Prefer punctuation or a conjunction, leaving at least 3 words on both sides.
+   for(let i=6;i<=Math.min(13,words.length-3);i++){if(pauseBoundary.test(words[i-1].text)){split=i;break;}if(/^(and|but|when|while|if|cause|because|so|then|yet)$/i.test(words[i].text))split=i;}
+   const at=words[split].start;out.push(remaining.slice(0,at).trim());remaining=remaining.slice(at).trim();
+ }if(remaining)out.push(remaining);}
+ return out;
+}
+export function mergeTranscriptRows(rows,incoming){
+ const result=rows.slice();for(const row of incoming){
+  const prev=result.at(-1),a=prev?wordsOf(prev.text).length:0,b=wordsOf(row.text).length;
+  const near=prev&&Number.isFinite(prev.end)&&Number.isFinite(row.start)&&row.start-prev.end<=.85&&row.start-prev.end>=-1;
+  // Do not collapse short intentional lines when punctuation, a silence, or a source newline marks a boundary.
+  if(prev&&near&&!terminal.test(prev.text)&&!prev.hardBreak&&!row.hardBreak&&(a<=3||b<=2)&&a+b<=12){
+   const text=prev.text+' '+row.text;result[result.length-1]={...prev,text,originalText:text,end:row.end??prev.end,uncertain:prev.uncertain||row.uncertain};
+  }else result.push(row);
+ }return result;
+}
+export function rowsFromTranscript(chunks,text,start=null,end=null){
+ const fragment=transcriptFragment(chunks,text,start,end),raw=fragment.text;if(!raw.trim())return [];
+ const aligned=fragment.segments.length&&ws(fragment.segments.map(c=>c.text).join(' '))===ws(raw);
+ const explicitBreaks=/\r?\n/u.test(raw);
+ const source=aligned&&!explicitBreaks?fragment.segments:[{text:raw,start:fragment.start??fragment.segments[0]?.start??null,end:fragment.end??fragment.segments.at(-1)?.end??null,uncertain:fragment.segments.some(c=>c.uncertain)}];
+ let rows=[];
+ for(const c of source){const phrases=splitLyricPhrases(c.text);const next=phrases.map(lyric=>makeRow(lyric,{originalText:lyric,start:c.start,end:c.end,uncertain:!!c.uncertain,hardBreak:explicitBreaks||phrases.length>1}));
+ rows=mergeTranscriptRows(rows,next);}
+ return rows;
+}
 export function rawTranscriptText(transcript){return (transcript?.fragments||[]).map(f=>f.text).filter(x=>typeof x==='string'&&x.trim()).join('\n');}
 export function cleanTranscript(value){if(!value||!Array.isArray(value.fragments))return null;return {filename:String(value.filename||'Opname').slice(0,200),engine:String(value.engine||'').slice(0,30),language:LANGS[value.language]?value.language:'en',complete:value.complete===true,fragments:value.fragments.slice(0,2500).map(f=>transcriptFragment(f?.segments,typeof f?.text==='string'?f.text:'',f?.start,f?.end))};}
 export const GENRES=['R&B','Pop','Funky','Mix','EDM'];
@@ -73,6 +106,30 @@ export function normalizeCloudReview(rows,result){const map=new Map(rows.map(r=>
 export function combineIssues(local,cloud){const all=[...(cloud||[]),...local];const out=[];for(const a of all){if(!out.some(b=>a.start<b.end&&a.end>b.start))out.push(a);}return out.sort((a,b)=>a.start-b.start);}
 export function suggestStructure(rows){const out={};const relevant=rows.filter(r=>r.text.trim());const count=relevant.length;if(!count)return out;const norms=relevant.map(r=>normalized(r.text));const counts=new Map();for(const n of norms)if(n)counts.set(n,(counts.get(n)||0)+1);const repeated=norms.map(n=>n.split(' ').length>=2&&(counts.get(n)||0)>1);const hookPositions=repeated.map((r,i)=>r?i:-1).filter(i=>i>=0);let hookBlocks=0;for(let i=0;i<repeated.length;i++)if(repeated[i]&&(i===0||!repeated[i-1]))hookBlocks++;
 const firstHook=hookPositions[0]??-1,lastHook=hookPositions.at(-1)??-1;for(let i=0;i<count;i++){const row=relevant[i],n=norms[i],wordCount=wordsOf(row.text).length;let section='Verse',reason='Deze unieke regel kan het verhaal of gevoel verder opbouwen. De melodie kan tot een andere indeling leiden.';if(repeated[i]){section='Chorus';reason='Deze tekstuele hook komt meer dan één keer terug; herhaling past vaak bij een refrein.';}else if(i===0&&count>=5&&wordCount<=4&&(firstHook<0||firstHook>1)){section='Intro';reason='Een korte openingszin kan het thema introduceren voordat het verhaal begint.';}else if(firstHook>=0&&i>0&&i===firstHook-1&&!repeated[i]){section='Pre-Chorus';reason='Deze regel staat direct vóór de eerste terugkerende hook. Gebruik hem om spanning naar het refrein te bouwen.';}else if(firstHook>=0&&repeated[i+1]&&i>firstHook&&!repeated[i-1]){section='Pre-Chorus';reason='Deze unieke regel leidt weer naar een herhaalde hook; kan een overgang naar het refrein zijn.';}else if(hookBlocks>=2&&i>firstHook&&i<lastHook&&repeated.slice(0,i).filter(Boolean).length>=2&&wordCount>=4&&!repeated[i-1]&&!repeated[i+1]&&i>=Math.floor(count*.56)){section='Bridge';reason='Een later, nieuw tekstidee tussen hookblokken kan contrast geven. Controleer of de harmonie of melodie ook afwijkt.';}else if(i===count-1&&count>=5&&wordCount<=4){section='Outro';reason='Een korte slotregel kan de emotie laten uitklinken en afsluiten.';}else if(count<4){reason='Er zijn nog weinig regels om de opbouw te bepalen; voorlopig is een verse een flexibel begin.';}out[row.id]={section,reason,kind:'local'};}return out;}
+// Copy each source row exactly once into a separate draft, preserving edits, chords and IDs.
+export function buildStructureDraft(rows,proposals={}){
+ const copied=rows.map(r=>({...r,chords:(r.chords||[]).map(c=>({...c})),section:SECTIONS.includes(r.section)?r.section:(SECTIONS.includes(proposals[r.id]?.section)?proposals[r.id].section:''),adviceReason:r.section?'Jouw bestaande sectie blijft staan.':proposals[r.id]?.reason||'Kies zelf een sectie voor deze regel.'}));
+ const intro=copied.filter(r=>r.section==='Intro'),outro=copied.filter(r=>r.section==='Outro'),bridge=copied.filter(r=>r.section==='Bridge');
+ const cycles=[];let cycle=[];let chorusSeen=false;const flush=()=>{if(cycle.length)cycles.push(cycle);cycle=[];chorusSeen=false;};
+ for(const row of copied){if(row.section==='Intro'||row.section==='Outro')continue;if(row.section==='Bridge'){flush();continue;}if(chorusSeen&&row.section!=='Chorus')flush();cycle.push(row);if(row.section==='Chorus')chorusSeen=true;}flush();
+ const rank=r=>r.section==='Verse'?0:r.section==='Pre-Chorus'?1:r.section==='Chorus'?2:1;
+ const sorted=cycles.map(c=>c.slice().sort((x,y)=>rank(x)-rank(y))),order=sorted.flat();
+ // Keep separate hook occurrences distinct, even if a bridge was the only separator.
+ let lastChorus=-1,offset=0;for(const c of sorted){const at=c.findIndex(r=>r.section==='Chorus');if(at>=0)lastChorus=offset+at;offset+=c.length;}
+ if(bridge.length&&lastChorus>=0)order.splice(lastChorus,0,...bridge);else order.push(...bridge);
+ return [...intro,...order,...outro];
+}
+export function songBlocks(rows){
+ const blocks=[];for(const row of rows||[]){const section=SECTIONS.includes(row.section)?row.section:'';if(!blocks.length||blocks.at(-1).section!==section)blocks.push({section,rows:[]});blocks.at(-1).rows.push(row);}
+ const counts={};for(const block of blocks){const s=block.section;counts[s]=(counts[s]||0)+1;block.label=s==='Verse'?'Verse '+counts[s]:s||'Lyrics';}
+ return blocks;
+}
+export function songLyricsText(project,rows=project.rows){
+ const title=String(project.title||'').trim();const parts=[];if(title&&title!=='Untitled song')parts.push(title);
+ const nonempty=(rows||[]).filter(r=>r.text.trim());const hasSections=nonempty.some(r=>r.section);
+ for(const block of songBlocks(nonempty)){const lines=block.rows.map(r=>r.text.trim());if(hasSections)lines.unshift('['+block.label+']');parts.push(lines.join('\n'));}
+ return parts.join('\n\n');
+}
 const CHROMATIC=['C','C#','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
 const NOTE_MAP={C:0,'C#':1,Db:1,D:2,'D#':3,Eb:3,E:4,Fb:4,'E#':5,F:5,'F#':6,Gb:6,G:7,'G#':8,Ab:8,A:9,'A#':10,Bb:10,B:11,Cb:11,'B#':0};
 const QUALITY={ '':[0,4,7],m:[0,3,7],min:[0,3,7],maj:[0,4,7],7:[0,4,7,10],maj7:[0,4,7,11],m7:[0,3,7,10],min7:[0,3,7,10],dim:[0,3,6],dim7:[0,3,6,9],aug:[0,4,8],sus:[0,5,7],sus2:[0,2,7],sus4:[0,5,7],add9:[0,4,7,14],madd9:[0,3,7,14],6:[0,4,7,9],m6:[0,3,7,9],9:[0,4,7,10,14],maj9:[0,4,7,11,14],m9:[0,3,7,10,14],m7b5:[0,3,6,10],5:[0,7]};
