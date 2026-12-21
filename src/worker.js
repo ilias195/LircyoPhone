@@ -20,7 +20,8 @@ function configState(env){
 function config(env){const cfg=configState(env);return cfg.reason?null:cfg;}
 function fromB64Url(str){const base=str.replace(/-/g,'+').replace(/_/g,'/');const raw=atob(base+'='.repeat((4-base.length%4)%4));return Uint8Array.from(raw,c=>c.charCodeAt(0));}
 function jwtPart(part){return JSON.parse(new TextDecoder().decode(fromB64Url(part)));}
-async function getKeys(issuer,fetcher,refresh=false){const cached=keyCache.get(issuer);if(!refresh&&cached&&Date.now()-cached.time<300000)return cached.keys;const response=await fetcher(`${issuer}/cdn-cgi/access/certs`,{redirect:'error'});if(!response.ok)throw new Error('Access public keys unavailable');const data=await response.json();if(!Array.isArray(data.keys))throw new Error('Invalid Access key set');keyCache.set(issuer,{time:Date.now(),keys:data.keys});return data.keys;}
+async function getKeys(issuer,fetcher,refresh=false){const cached=keyCache.get(issuer);if(!refresh&&cached&&Date.now()-cached.time<300000)return cached.keys;// Older Workers runtimes support manual but not error. Reject all non-2xx responses, including redirects.
+const response=await fetcher(`${issuer}/cdn-cgi/access/certs`,{redirect:'manual',headers:{accept:'application/json'}});if(!response.ok)throw new Error('Access public keys unavailable');const data=await response.json();if(!Array.isArray(data.keys))throw new Error('Invalid Access key set');keyCache.set(issuer,{time:Date.now(),keys:data.keys});return data.keys;}
 // Browser Access may also supply the same signed application JWT in CF_Authorization.
 // A cookie is never treated as proof by itself: all issuer, audience, time and signature checks still apply.
 function readAccessToken(request){
@@ -29,7 +30,7 @@ function readAccessToken(request){
  for(const part of (request.headers.get('Cookie')||'').split(';')){const eq=part.indexOf('=');if(eq<0||part.slice(0,eq).trim()!=='CF_Authorization')continue;try{return decodeURIComponent(part.slice(eq+1).trim());}catch{return '';}}
  return '';
 }
-export async function accessStatus(request,env,fetcher=fetch){
+export async function accessStatus(request,env,fetcher=(input,init)=>globalThis.fetch(input,init)){
  const cfg=configState(env);const denied=reason=>({cloud:false,reason});
  if(cfg.reason)return denied(cfg.reason);
  const token=readAccessToken(request);if(!token)return denied('access_token_missing');
@@ -49,7 +50,7 @@ export async function accessStatus(request,env,fetcher=fetch){
  try{const key=await crypto.subtle.importKey('jwk',jwk,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);const verified=await crypto.subtle.verify('RSASSA-PKCS1-v1_5',key,fromB64Url(parts[2]),new TextEncoder().encode(parts[0]+'.'+parts[1]));return verified?{cloud:true}:denied('access_signature_invalid');}
  catch{return denied('access_signature_invalid');}
 }
-export async function validateAccess(request,env,fetcher=fetch){return (await accessStatus(request,env,fetcher)).cloud;}
+export async function validateAccess(request,env,fetcher=(input,init)=>globalThis.fetch(input,init)){return (await accessStatus(request,env,fetcher)).cloud;}
 async function boundedJSON(request,maximum){if(!request.body)throw Object.assign(new Error('Geen invoer ontvangen.'),{status:400});const length=Number(request.headers.get('content-length'));if(Number.isFinite(length)&&length>maximum)throw Object.assign(new Error('Bestand of tekst is te groot.'),{status:413});const reader=request.body.getReader();const parts=[];let total=0;try{while(true){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>maximum){await reader.cancel();throw Object.assign(new Error('Invoerlimiet overschreden.'),{status:413});}parts.push(value);}}finally{reader.releaseLock();}const bytes=new Uint8Array(total);let at=0;for(const part of parts){bytes.set(part,at);at+=part.length;}try{return JSON.parse(new TextDecoder().decode(bytes));}catch{throw Object.assign(new Error('Ongeldige JSON-invoer.'),{status:400});}}
 function validateWav(base64){if(typeof base64!=='string'||base64.length<64||base64.length>1500000||!/^UklGR[A-Za-z0-9+/=]+$/.test(base64))return false;try{const raw=atob(base64);if(raw.slice(0,4)!=='RIFF'||raw.slice(8,12)!=='WAVE'||raw.slice(12,16)!=='fmt '||raw.slice(36,40)!=='data')return false;const bytes=Uint8Array.from(raw.slice(0,44),c=>c.charCodeAt(0));const view=new DataView(bytes.buffer);return view.getUint16(20,true)===1&&view.getUint16(22,true)===1&&view.getUint32(24,true)===16000&&view.getUint16(34,true)===16&&view.getUint32(40,true)===raw.length-44&&raw.length<=44+16000*2*28.5;}catch{return false;}}
 export const reviewSchema={type:'object',properties:{lines:{type:'array',items:{type:'object',properties:{id:{type:'string'},corrections:{type:'array',items:{type:'object',properties:{original:{type:'string'},replacement:{type:'string'},reason:{type:'string'}},required:['original','replacement','reason']}},alternative:{type:'string'},alternativeReason:{type:'string'},options:{type:'array',items:{type:'object',properties:{text:{type:'string'},reason:{type:'string'}},required:['text','reason']}},tip:{type:'string'},section:{type:'string',enum:SECTIONS},sectionReason:{type:'string'}},required:['id','corrections','alternative','alternativeReason','options','tip','section','sectionReason']}}},required:['lines']};
